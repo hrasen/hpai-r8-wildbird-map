@@ -1,6 +1,6 @@
 # 令和8(2026)年シーズン 高病原性鳥インフルエンザ 野鳥発生マップ
 
-環境省が公表する国内の野鳥における高病原性鳥インフルエンザ発生状況（令和8(2026)年シーズン）を定期取得し、地図（Leaflet + 国土地理院タイル）付き単一HTML（`index.html`）として自動更新するリポジトリです。  
+環境省が公表する国内の野鳥における高病原性鳥インフルエンザ発生状況（令和8(2026)年シーズン）を定期取得し、地図（Leaflet + 国土地理院タイル）付き単一HTML（`index.html`）として自動更新・公開するリポジトリです。  
 仕組み・見た目は家きん版 [`hrasen/hpai-r8-map`](https://github.com/hrasen/hpai-r8-map) をベースにしています。
 
 ## データ源
@@ -14,11 +14,22 @@
 
 ※ 陽性確定事例（PDF内の「○例目」）のみを抽出対象としています（陰性事例「－」および「疑い事例」は除外）。
 
-## 更新間隔・自動更新
+## 更新間隔・自動更新・異常時の保護
 
-- `.github/workflows/update-hpai.yml` により、**毎時15分（JST / `cron: "15 * * * *"`）** および手動実行（`workflow_dispatch`）で `python hpai_monitor.py` を実行します。
-- 取得したPDFのURLおよびSHA-256ハッシュを `hpai_state.json` と比較し、変化がない場合は再生成・コミットを行わず終了します。
-- 変化があった場合のみ `index.html`、`hpai_r8_wildbird_data.json`、`hpai_state.json` を自動コミット・プッシュします。
+- `.github/workflows/update-hpai.yml` により、**毎時15分（JST / `cron: "15 * * * *"`）** および手動実行（`workflow_dispatch`）で `python hpai_monitor.py` を実行します。依存関係はワークフロー・ローカルともに `pip install -r requirements.txt` に統一しています。
+- 取得したPDFのURLおよびSHA-256ハッシュを `hpai_state.json` と比較し、かつ既存の `index.html`・`hpai_r8_wildbird_data.json`・`hpai_state.json` がすべて有効な場合のみ「変動なし」として終了します。
+- 既存の出力ファイルが欠落または破損している場合は、PDFに変化がなくても自動的に再生成します。
+- 書き込み前に、PDFからの表・必須列の検出、0件拒否、事例番号の一意性・連続性（1〜Nの連番）、既存の件数・最大事例番号からの予期しない減少、および `map_template.html` の有効性を検証します。リンク不明・検証失敗・テンプレート不備の場合は、既存の3ファイル（`index.html` / `hpai_r8_wildbird_data.json` / `hpai_state.json`）を変更せず保持し、0以外の終了コードで異常終了します。
+- 検証を通過した場合のみ全出力を一時ファイルへ生成・検証したうえで置換し、状態ファイル（`hpai_state.json`）を最後に更新します。
+- 変更があった場合はリポジトリへ自動コミット・プッシュしたうえで、`actions/upload-pages-artifact` と `actions/deploy-pages` により GitHub Pages へ明示的にデプロイします。
+
+## GitHub Pages の公開設定と手順
+
+`GITHUB_TOKEN` による `git push` では「ブランチを公開元にした GitHub Pages」の再ビルドが起動されないため、本リポジトリのワークフローは **GitHub Actions からの明示デプロイ**（`actions/configure-pages`・`actions/upload-pages-artifact`・`actions/deploy-pages`）を採用しています。
+
+1. GitHub 上の対象リポジトリで **Settings** → **Pages** を開く。
+2. **Build and deployment** の **Source** を **GitHub Actions** に変更する。
+3. **Actions** タブから **Update HPAI Wildbird Map** を選択し、**Run workflow** を実行して初回公開する（以降は毎時15分の定期実行で更新があった際に自動デプロイされます）。
 
 ## 元リポジトリ（家きん版 `hrasen/hpai-r8-map`）との違い
 
@@ -31,6 +42,7 @@
 | 出力JSONファイル | `hpai_r8_data.json` | `hpai_r8_wildbird_data.json` |
 | 通知機能 | Gmail通知・Windowsデスクトップ通知あり | **無効**（ワークフローから `HPAI_GMAIL_*` シークレット参照を削除） |
 | Google Drive出力 | `GDRIVE_HTML_PATH` へ同期コピー | **無効**（`GDRIVE_HTML_PATH = ""` 固定でローカル実行時も書き込まない） |
+| GitHub Pages公開 | ブランチへの push のみ | commit/push に加え `actions/deploy-pages` で明示デプロイ |
 
 ## 確かめられなかった値・留意事項
 
@@ -49,5 +61,6 @@ pip install -r requirements.txt
 python hpai_monitor.py
 ```
 
-- `--force`: PDFに変更がなくても強制的に再解析・再生成します。
+- `--force`: PDFに変更がなくても強制的に再解析・再生成します（表構造・番号連続性・減少チェックは引き続き実行されます）。
+- `--allow-decrease`: 環境省の公表訂正等で事例数・最大事例番号が前回より減少した場合に、意図的な更新を許可します。
 - `--debug`: PDFのヘッダー列検出結果と抽出行をログに出力します。

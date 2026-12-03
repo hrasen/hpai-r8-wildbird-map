@@ -1011,6 +1011,15 @@ svg.leaflet-image-layer.leaflet-interactive path {
       .main-container { flex-direction: column; }
       #map { height: 52vh; flex: none; }
       .sidebar { width: 100%; flex: 1; border-left: none; border-top: 1px solid #e2e8f0; }
+      .leaflet-popup-content { margin: 10px 12px; }
+      .popup-content {
+        min-width: 200px;
+        max-width: calc(100vw - 72px);
+        max-height: min(240px, calc(52vh - 140px));
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding-right: 4px;
+      }
     }
   </style>
 </head>
@@ -1272,6 +1281,8 @@ svg.leaflet-image-layer.leaflet-interactive path {
       `;
     }
 
+    let pendingMoveEnd = null;
+
     function selectCase(key, panToMarker = false) {
       selectedKey = key;
       document.querySelectorAll(".case-card").forEach((el) => {
@@ -1279,10 +1290,31 @@ svg.leaflet-image-layer.leaflet-interactive path {
       });
       const marker = markersByKey.get(key);
       if (marker && map) {
-        if (panToMarker) {
-          map.flyTo(marker.getLatLng(), Math.max(map.getZoom(), 9), { duration: 0.5 });
+        if (pendingMoveEnd) {
+          map.off("moveend", pendingMoveEnd);
+          pendingMoveEnd = null;
         }
-        marker.openPopup();
+        if (panToMarker) {
+          const targetLatLng = marker.getLatLng();
+          const targetZoom = Math.max(map.getZoom(), 9);
+          map.closePopup();
+          if (map.getCenter().distanceTo(targetLatLng) < 10 && map.getZoom() === targetZoom) {
+            marker.openPopup();
+          } else {
+            pendingMoveEnd = () => {
+              pendingMoveEnd = null;
+              setTimeout(() => {
+                if (selectedKey === key && map) {
+                  marker.openPopup();
+                }
+              }, 50);
+            };
+            map.once("moveend", pendingMoveEnd);
+            map.flyTo(targetLatLng, targetZoom, { duration: 0.5 });
+          }
+        } else {
+          marker.openPopup();
+        }
       }
     }
 
@@ -1377,7 +1409,12 @@ svg.leaflet-image-layer.leaflet-interactive path {
           bounds.push([lat, lng]);
 
           const marker = L.marker([lat, lng], { icon: createMarkerIcon(c, done) })
-            .bindPopup(buildPopupHtml(c, done, sourcePdf))
+            .bindPopup(buildPopupHtml(c, done, sourcePdf), {
+              autoPan: true,
+              autoPanPaddingTopLeft: L.point(16, 20),
+              autoPanPaddingBottomRight: L.point(16, 16),
+              maxWidth: 320
+            })
             .addTo(markerLayer);
 
           marker.on("click", () => {

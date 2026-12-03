@@ -8,6 +8,7 @@ import math
 import os
 import re
 import unicodedata
+from collections import Counter
 from datetime import datetime
 from logging.handlers import TimedRotatingFileHandler
 from urllib.parse import urljoin
@@ -31,10 +32,27 @@ LOG_FILE = "hpai_monitor.log"
 LOG_BACKUP_DAYS = 30
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; HPAI-Wildbird-Monitor/1.0)"}
 DASH_CHARS = {"ー", "―", "—", "−", "-", "─", "ｰ"}
+HTML_PLACEHOLDER = "/*__HPAI_DATA__*/ null"
 
 # 通知はオーナー指示により無効化
 ENABLE_DESKTOP_NOTIFY = False
 ENABLE_GMAIL_NOTIFY = False
+
+# 必須列（環境省 野鳥発生状況PDFの表構造検証用）
+REQUIRED_COLUMNS = (
+    "case_no",
+    "collection_date",
+    "prefecture",
+    "municipality",
+    "sample_type",
+    "species",
+    "positive_count",
+    "ha_subtype",
+    "confirm_date",
+    "final_result",
+    "zone_designated",
+    "zone_lifted",
+)
 
 # 環境省PDFで使われるCJK部首補助文字（NFKCで常用漢字にならないもの）の補正表
 CJK_RADICAL_TRANSLATION = str.maketrans(
@@ -110,11 +128,9 @@ def parse_positive_count(text: str) -> int | None:
     if not text or is_empty_or_dash(text):
         return None
     cleaned = normalize_text(text).replace(",", "")
-    # 「(うちN検体で検出)」形式
     m_det = re.search(r"うち\s*(\d+)\s*検体\s*で?\s*検出", cleaned)
     if m_det:
         return int(m_det.group(1))
-    # 単独の数値（個体数）
     m_int = re.fullmatch(r"\d+", cleaned)
     if m_int:
         return int(cleaned)
@@ -141,7 +157,7 @@ def extract_subtype(ha_subtype: str, final_result: str) -> str:
 
 
 # ==========================================
-# 環境省ページ取得・PDF解析
+# 環境省ページ取得・PDF解析・検証
 # ==========================================
 def fetch_page_links() -> tuple[str | None, str, dict[str, str]]:
     """環境省ページから令和8(2026)年シーズン野鳥発生状況PDFのURL・時点表記・報道発表リンクを取得する"""
@@ -185,7 +201,7 @@ def fetch_page_links() -> tuple[str | None, str, dict[str, str]]:
 def detect_column_map(
     table: list[list[str | None]], debug: bool = False
 ) -> dict[str, int] | None:
-    """環境省 野鳥発生状況PDFの表ヘッダーを走査し、列インデックスを動的特定する"""
+    """環境省 野鳥発生状況PDFの表ヘッダーを走査し、必須列インデックスを動的特定する"""
     header_rows: list[list[str]] = []
     for row in table[:4]:
         if not row or len(row) < 10:
@@ -213,27 +229,7 @@ def detect_column_map(
     if "都道府県" not in joined_header or "市町村" not in joined_header:
         return None
 
-    # 標準レイアウト（17列）をデフォルトとしつつ、ヘッダー文字列から動的上書き
-    col_map = {
-        "case_no": 0,
-        "collection_date": 1,
-        "prefecture": 2,
-        "pref_case_no": 3,
-        "municipality": 4,
-        "sample_type": 5,
-        "species": 6,
-        "rare_species": 7,
-        "positive_count": 8,
-        "rapid_result": 9,
-        "rapid_date": 10,
-        "ha_subtype": 11,
-        "pathogenicity": 12,
-        "confirm_date": 13,
-        "final_result": 14,
-        "zone_designated": 15,
-        "zone_lifted": 16,
-    }
-
+    col_map: dict[str, int] = {}
     date_cols: list[int] = []
     for idx, h_text in enumerate(merged_headers):
         if "野鳥国内" in h_text:
@@ -275,6 +271,12 @@ def detect_column_map(
     elif len(date_cols) == 1:
         col_map["confirm_date"] = date_cols[0]
 
+    missing = [key for key in REQUIRED_COLUMNS if key not in col_map]
+    if missing:
+        if debug:
+            logger.warning(f"[DEBUG] 必須列不足のためスキップ: {missing}")
+        return None
+
     if debug:
         logger.info("=== [DEBUG] 検出したヘッダー列 ===")
         for i, h in enumerate(merged_headers):
@@ -288,10 +290,11 @@ def parse_wildbird_pdf(
     pdf_bytes: bytes,
     press_urls: dict[str, str],
     debug: bool = False,
-) -> list[dict]:
-    """環境省の野鳥発生状況PDFから陽性確定事例（○例目）をすべて抽出する"""
+) -> tuple[list[dict], bool]:
+    """環境省の野鳥発生状況PDFから陽性確定事例（○例目）を抽出し、(事例リスト, 有効表検出フラグ) を返す"""
     cases: list[dict] = []
     active_col_map: dict[str, int] | None = None
+    found_valid_table = False
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         for page_idx, page in enumerate(pdf.pages):
@@ -302,6 +305,7 @@ def parse_wildbird_pdf(
                 detected = detect_column_map(table, debug=(debug and page_idx == 0))
                 if detected is not None:
                     active_col_map = detected
+                    found_valid_table = True
                 elif active_col_map is None:
                     continue
 
@@ -336,7 +340,11 @@ def parse_wildbird_pdf(
                     is_rare_species = "○" in rare_raw or "〇" in rare_raw
 
                     pos_raw = safe_get("positive_count")
-                    pos_clean = re.sub(r"\(\s*うち\s*(\d+)\s*検体で\s*検出\s*\)", r"（うち\1検体で検出）", pos_raw)
+                    pos_clean = re.sub(
+                        r"\(\s*うち\s*(\d+)\s*検体で\s*検出\s*\)",
+                        r"（うち\1検体で検出）",
+                        pos_raw,
+                    )
                     pos_num = parse_positive_count(pos_raw)
                     if not pos_clean:
                         pos_clean = "不明"
@@ -380,8 +388,60 @@ def parse_wildbird_pdf(
                         }
                     )
 
-    cases.sort(key=lambda c: c["case_no"])
-    return cases
+    return cases, found_valid_table
+
+
+def validate_parsed_cases(
+    cases: list[dict],
+    found_valid_table: bool,
+    prev_cases: list[dict],
+    allow_decrease: bool = False,
+) -> None:
+    """抽出結果の妥当性（表検出・0件拒否・番号の一意性/連続性・前回比後退）を検証する"""
+    if not found_valid_table:
+        raise ValueError(
+            "PDFから必須列を含む野鳥発生状況の表を検出できませんでした。既存出力を保持して終了します。"
+        )
+
+    if not cases:
+        raise ValueError(
+            "PDFから陽性確定事例を1件も抽出できませんでした（0件）。異常なPDFの可能性があるため既存出力を保持して終了します。"
+        )
+
+    raw_nos = [c["case_no"] for c in cases]
+    counts = Counter(raw_nos)
+    duplicates = sorted(no for no, cnt in counts.items() if cnt > 1)
+    if duplicates:
+        raise ValueError(
+            f"抽出された事例番号に重複があります: {duplicates}。既存出力を保持して終了します。"
+        )
+
+    sorted_nos = sorted(raw_nos)
+    expected_nos = list(range(1, len(sorted_nos) + 1))
+    if sorted_nos != expected_nos:
+        missing = sorted(set(range(1, max(sorted_nos) + 1)) - set(sorted_nos))
+        raise ValueError(
+            f"抽出された事例番号が1からの連番になっていません（抽出数: {len(sorted_nos)}件, 最小: {min(sorted_nos)}, 最大: {max(sorted_nos)}, 欠番例: {missing[:10]}）。既存出力を保持して終了します。"
+        )
+
+    if prev_cases:
+        prev_nos = [
+            int(c["case_no"])
+            for c in prev_cases
+            if isinstance(c, dict) and isinstance(c.get("case_no"), int)
+        ]
+        if prev_nos:
+            prev_count = len(prev_cases)
+            prev_max = max(prev_nos)
+            new_count = len(cases)
+            new_max = max(sorted_nos)
+            if not allow_decrease and (new_count < prev_count or new_max < prev_max):
+                raise ValueError(
+                    f"事例数または最大事例番号が前回より減少しました"
+                    f"（前回: {prev_count}件 / 最大{prev_max}例目 -> 今回: {new_count}件 / 最大{new_max}例目）。"
+                    f"途中までのPDFや欠損の可能性があるため既存出力を保持します。"
+                    f"環境省の公表訂正による減少の場合は --allow-decrease を指定して実行してください。"
+                )
 
 
 # ==========================================
@@ -465,53 +525,149 @@ def attach_coordinates(
 
 
 # ==========================================
-# 単一HTML生成
+# 生成物検証・単一HTML生成・原子置換
 # ==========================================
-def build_standalone_html(
+def is_valid_json_file(json_path: str) -> tuple[bool, list[dict]]:
+    """既存データJSONが有効な構造を持つか検証し、(有効フラグ, cases) を返す"""
+    if not os.path.exists(json_path):
+        return False, []
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return False, []
+
+    if not isinstance(data, dict):
+        return False, []
+    cases = data.get("cases")
+    if not isinstance(cases, list) or len(cases) == 0:
+        return False, []
+    if data.get("total_records") != len(cases):
+        return False, []
+    if not data.get("source_pdf"):
+        return False, []
+    if not all(isinstance(c, dict) and isinstance(c.get("case_no"), int) for c in cases):
+        return False, []
+    return True, cases
+
+
+def is_valid_html_file(html_path: str) -> bool:
+    """既存HTMLファイルが埋め込みデータを含む有効な単一HTMLか検証する"""
+    if not os.path.exists(html_path):
+        return False
+    try:
+        with open(html_path, "r", encoding="utf-8") as f:
+            content = f.read()
+    except Exception:
+        return False
+
+    if not content.strip():
+        return False
+    if HTML_PLACEHOLDER in content:
+        return False
+    if "const EMBEDDED_DATA = {" not in content:
+        return False
+    if "</html>" not in content:
+        return False
+    return True
+
+
+def is_valid_state_file(state_path: str) -> tuple[bool, dict]:
+    """既存状態ファイルが有効なJSONか検証し、(有効フラグ, state) を返す"""
+    if not os.path.exists(state_path):
+        return False, {}
+    try:
+        with open(state_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except Exception:
+        return False, {}
+
+    if not isinstance(state, dict):
+        return False, {}
+    if not state.get("pdf_hash") or not state.get("pdf_url"):
+        return False, {}
+    return True, state
+
+
+def render_standalone_html(
     output_data: dict,
     template_path: str = TEMPLATE_HTML,
-    output_path: str = OUTPUT_HTML,
-) -> None:
-    """テンプレートHTMLにJSONデータを直接埋め込み、単一HTMLを出力する"""
+) -> str:
+    """テンプレートHTMLにJSONデータを埋め込み、生成HTMLを検証して文字列で返す"""
     if not os.path.exists(template_path):
-        logger.warning(f"HTMLテンプレートが見つかりません: {template_path}")
-        return
+        raise FileNotFoundError(f"HTMLテンプレートが見つかりません: {template_path}")
 
     with open(template_path, "r", encoding="utf-8") as f:
         html_content = f.read()
 
-    placeholder = "/*__HPAI_DATA__*/ null"
-    if placeholder not in html_content:
-        logger.warning(f"テンプレート内にプレースホルダ '{placeholder}' が見つかりません。")
-        return
+    if HTML_PLACEHOLDER not in html_content:
+        raise ValueError(
+            f"テンプレート '{template_path}' 内に埋込プレースホルダ '{HTML_PLACEHOLDER}' が見つかりません。"
+        )
 
     json_str = json.dumps(output_data, ensure_ascii=False).replace("</", "<\\/")
-    final_html = html_content.replace(placeholder, json_str, 1)
+    final_html = html_content.replace(HTML_PLACEHOLDER, json_str, 1)
 
-    parent_dir = os.path.dirname(output_path)
-    if parent_dir:
-        os.makedirs(parent_dir, exist_ok=True)
+    if HTML_PLACEHOLDER in final_html or "const EMBEDDED_DATA = {" not in final_html or "</html>" not in final_html:
+        raise ValueError("生成したHTMLの検証に失敗しました。")
 
-    with open(output_path, "w", encoding="utf-8") as f:
-        f.write(final_html)
+    return final_html
 
-    logger.info(f"単一HTML出力完了: {output_path}")
+
+def write_all_outputs_atomically(
+    output_data: dict,
+    final_html: str,
+    state_data: dict,
+    json_path: str = OUTPUT_JSON,
+    html_path: str = OUTPUT_HTML,
+    state_path: str = STATE_FILE,
+) -> None:
+    """全出力を一時ファイルに生成・検証したうえで置換し、状態ファイルを最後に更新する"""
+    json_tmp = f"{json_path}.tmp"
+    html_tmp = f"{html_path}.tmp"
+    state_tmp = f"{state_path}.tmp"
+    tmp_files = [json_tmp, html_tmp, state_tmp]
+
+    try:
+        for path in (json_path, html_path, state_path):
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+
+        with open(json_tmp, "w", encoding="utf-8") as f:
+            json.dump(output_data, f, ensure_ascii=False, indent=2)
+        ok_json, _ = is_valid_json_file(json_tmp)
+        if not ok_json:
+            raise ValueError("一時JSONファイルの検証に失敗しました。")
+
+        with open(html_tmp, "w", encoding="utf-8") as f:
+            f.write(final_html)
+        if not is_valid_html_file(html_tmp):
+            raise ValueError("一時HTMLファイルの検証に失敗しました。")
+
+        with open(state_tmp, "w", encoding="utf-8") as f:
+            json.dump(state_data, f, ensure_ascii=False, indent=2)
+        ok_state, _ = is_valid_state_file(state_tmp)
+        if not ok_state:
+            raise ValueError("一時状態ファイルの検証に失敗しました。")
+
+        # 全出力の生成・検証完了後に置換（状態ファイルを最後に更新）
+        os.replace(json_tmp, json_path)
+        os.replace(html_tmp, html_path)
+        os.replace(state_tmp, state_path)
+    except Exception:
+        for tmp in tmp_files:
+            if os.path.exists(tmp):
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        raise
 
 
 # ==========================================
 # 差分検知（ログ出力のみ・通知無効）
 # ==========================================
-def load_previous_cases(json_path: str = OUTPUT_JSON) -> list[dict]:
-    """前回のJSONから事例リストを読み込む"""
-    if not os.path.exists(json_path):
-        return []
-    try:
-        with open(json_path, "r", encoding="utf-8") as f:
-            return json.load(f).get("cases", [])
-    except Exception:
-        return []
-
-
 def summarize_changes(old_cases: list[dict], new_cases: list[dict]) -> list[str]:
     """前回データと比較し、変更サマリーリストを返す"""
     old_map = {str(c.get("case_no")): c for c in old_cases}
@@ -538,20 +694,8 @@ def summarize_changes(old_cases: list[dict], new_cases: list[dict]) -> list[str]
 
 
 # ==========================================
-# 状態管理・メイン処理
+# メイン処理
 # ==========================================
-def load_previous_state() -> dict:
-    if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    return {}
-
-
-def save_state(state: dict) -> None:
-    with open(STATE_FILE, "w", encoding="utf-8") as f:
-        json.dump(state, f, ensure_ascii=False, indent=2)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="令和8(2026)年シーズン 野鳥の高病原性鳥インフルエンザ監視スクリプト"
@@ -562,45 +706,63 @@ def main() -> None:
     parser.add_argument(
         "--force", action="store_true", help="前回と変更がなくても強制的に再解析する"
     )
+    parser.add_argument(
+        "--allow-decrease",
+        action="store_true",
+        help="環境省の公表訂正等で事例数・最大事例番号が減少した場合に更新を許可する",
+    )
     args = parser.parse_args()
 
     logger.info("監視チェック開始（環境省・野鳥）")
     pdf_url, as_of, press_urls = fetch_page_links()
     if not pdf_url:
-        logger.warning("令和8(2026)年シーズンの野鳥発生状況PDFのリンクが見つかりませんでした。")
-        return
+        raise RuntimeError(
+            "令和8(2026)年シーズンの野鳥発生状況PDFのリンクが見つかりませんでした。"
+        )
 
     pdf_resp = requests.get(pdf_url, headers=HEADERS, timeout=30)
     pdf_resp.raise_for_status()
     pdf_bytes = pdf_resp.content
     pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()
 
-    prev_state = load_previous_state()
-    prev_cases = load_previous_cases(OUTPUT_JSON)
+    state_valid, prev_state = is_valid_state_file(STATE_FILE)
+    json_valid, prev_cases = is_valid_json_file(OUTPUT_JSON)
+    html_valid = is_valid_html_file(OUTPUT_HTML)
+    outputs_valid = state_valid and json_valid and html_valid
+
     pdf_changed = (
-        prev_state.get("pdf_hash") != pdf_hash
+        not state_valid
+        or prev_state.get("pdf_hash") != pdf_hash
         or prev_state.get("pdf_url") != pdf_url
     )
 
-    if (
-        not args.force
-        and not pdf_changed
-        and os.path.exists(OUTPUT_JSON)
-        and os.path.exists(OUTPUT_HTML)
-    ):
+    if not args.force and not pdf_changed and outputs_valid:
         logger.info("発生状況PDFに変動はありません。処理を終了します。")
         return
 
+    if not outputs_valid and not pdf_changed:
+        logger.warning(
+            "既存出力に欠落または破損を検出しました（json=%s, html=%s, state=%s）。再生成します。",
+            json_valid,
+            html_valid,
+            state_valid,
+        )
+
     logger.info(f"PDFを解析します: {pdf_url} ({as_of or '時点記載なし'})")
-    cases = parse_wildbird_pdf(pdf_bytes, press_urls, debug=args.debug)
+    cases, found_valid_table = parse_wildbird_pdf(pdf_bytes, press_urls, debug=args.debug)
+
+    # 書き込み前に表構造・番号連続性・前回比後退を検証（--force 時も必ず実施）
+    validate_parsed_cases(
+        cases,
+        found_valid_table=found_valid_table,
+        prev_cases=prev_cases,
+        allow_decrease=args.allow_decrease,
+    )
+    cases.sort(key=lambda c: c["case_no"])
 
     # ローカルの市町村座標CSVから緯度・経度を付与
     coords_map = load_municipality_coords(COORDS_CSV)
     attach_coordinates(cases, coords_map)
-
-    if not args.force and not pdf_changed and cases == prev_cases:
-        logger.info("発生状況データに変動はありません。処理を終了します。")
-        return
 
     output_data = {
         "updated_at": datetime.now().isoformat(timespec="seconds"),
@@ -611,11 +773,19 @@ def main() -> None:
         "cases": cases,
     }
 
-    with open(OUTPUT_JSON, "w", encoding="utf-8") as f:
-        json.dump(output_data, f, ensure_ascii=False, indent=2)
+    # テンプレート検証と単一HTML生成（異常時はここで例外送出し既存ファイルを保護）
+    final_html = render_standalone_html(output_data, template_path=TEMPLATE_HTML)
 
-    # 最新データを埋め込んだ単一HTML（index.html）を生成
-    build_standalone_html(output_data)
+    state_data = {
+        "pdf_url": pdf_url,
+        "pdf_hash": pdf_hash,
+        "as_of": as_of or "不明",
+        "last_updated": output_data["updated_at"],
+    }
+
+    # 全出力の生成・検証を終えてから置換（状態ファイルは最後に更新）
+    write_all_outputs_atomically(output_data, final_html, state_data)
+    logger.info(f"単一HTML出力完了: {OUTPUT_HTML}")
 
     changes = summarize_changes(prev_cases, cases)
     if changes:
@@ -625,14 +795,6 @@ def main() -> None:
         if len(changes) > 10:
             logger.info(f"  ...ほか {len(changes) - 10} 件")
 
-    save_state(
-        {
-            "pdf_url": pdf_url,
-            "pdf_hash": pdf_hash,
-            "as_of": as_of or "不明",
-            "last_updated": output_data["updated_at"],
-        }
-    )
     logger.info(f"JSON出力完了: {OUTPUT_JSON}（抽出件数: {len(cases)}件）")
 
 
@@ -640,5 +802,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception:
-        logger.exception("監視処理中に予期せぬエラーが発生しました。")
+        logger.exception("監視処理中にエラーが発生しました。")
         raise
