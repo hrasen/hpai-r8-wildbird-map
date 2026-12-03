@@ -7,6 +7,7 @@ import logging
 import math
 import os
 import re
+import shutil
 import unicodedata
 from collections import Counter
 from datetime import datetime
@@ -33,6 +34,7 @@ LOG_BACKUP_DAYS = 30
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; HPAI-Wildbird-Monitor/1.0)"}
 DASH_CHARS = {"ー", "―", "—", "−", "-", "─", "ｰ"}
 HTML_PLACEHOLDER = "/*__HPAI_DATA__*/ null"
+EMBEDDED_DATA_MARKER = "const EMBEDDED_DATA = "
 
 # 通知はオーナー指示により無効化
 ENABLE_DESKTOP_NOTIFY = False
@@ -52,6 +54,41 @@ REQUIRED_COLUMNS = (
     "final_result",
     "zone_designated",
     "zone_lifted",
+)
+
+# 出力JSON・HTML埋め込みデータの各事例で必須の文字列項目
+REQUIRED_CASE_STR_FIELDS = (
+    "prefecture",
+    "municipality",
+    "collection_date",
+    "confirm_date",
+    "sample_type",
+    "species",
+    "ha_subtype",
+    "final_result",
+    "status",
+)
+
+# 表の見出し行を判定するキーワード
+HEADER_KEYWORDS = (
+    "発生状況",
+    "野鳥国内",
+    "回収日",
+    "採取日",
+    "都道府県",
+    "市町村",
+    "検体情報",
+    "検体の種類",
+    "種名",
+    "陽性個体数",
+    "陽性数",
+    "簡易検査",
+    "遺伝子検査",
+    "HA亜型",
+    "最終判定",
+    "野鳥監視重点区域",
+    "指定日",
+    "解除日",
 )
 
 # 環境省PDFで使われるCJK部首補助文字（NFKCで常用漢字にならないもの）の補正表
@@ -156,6 +193,19 @@ def extract_subtype(ha_subtype: str, final_result: str) -> str:
     return "不明"
 
 
+def compute_data_hash(data: dict) -> str:
+    """発行データの内容（updated_atを除く）から一意なSHA-256識別子を算出する"""
+    canonical = {
+        "as_of": data.get("as_of"),
+        "source_page": data.get("source_page"),
+        "source_pdf": data.get("source_pdf"),
+        "total_records": data.get("total_records"),
+        "cases": data.get("cases"),
+    }
+    raw = json.dumps(canonical, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
 # ==========================================
 # 環境省ページ取得・PDF解析・検証
 # ==========================================
@@ -198,6 +248,77 @@ def fetch_page_links() -> tuple[str | None, str, dict[str, str]]:
     return pdf_url, as_of, press_urls
 
 
+def _is_data_row_preview(cleaned: list[str]) -> bool:
+    """正規化済み行がデータ行（陽性確定・陰性・疑い事例）の形式かを判定する"""
+    if not cleaned:
+        return False
+    first = cleaned[0]
+    if re.match(r"^\d+例目$", first) or first in DASH_CHARS or "疑い" in first:
+        return True
+    if len(cleaned) > 1 and re.match(r"^\d+/\d+$", cleaned[1]):
+        return True
+    return False
+
+
+def table_has_header_rows(table: list[list[str | None]]) -> bool:
+    """表の先頭付近に見出し行が含まれるかを判定する"""
+    for row in table[:4]:
+        if not row:
+            continue
+        cleaned = [normalize_text(cell) for cell in row]
+        if not any(cleaned):
+            continue
+        if _is_data_row_preview(cleaned):
+            return False
+        joined = " ".join(cleaned)
+        if any(k in joined for k in HEADER_KEYWORDS):
+            return True
+    return False
+
+
+def is_valid_continuation_table(
+    table: list[list[str | None]],
+    col_map: dict[str, int],
+    expected_col_count: int,
+) -> bool:
+    """見出しのない表が、前ページと同一レイアウトの続きであることを構造で確認する"""
+    if not table or expected_col_count <= 0:
+        return False
+    if table_has_header_rows(table):
+        return False
+
+    checked_rows = 0
+    for row in table:
+        if not row:
+            continue
+        cleaned = [normalize_text(cell) for cell in row]
+        if not any(cleaned):
+            continue
+        if len(cleaned) != expected_col_count:
+            return False
+
+        def at(key: str) -> str:
+            idx = col_map[key]
+            return cleaned[idx] if 0 <= idx < len(cleaned) else ""
+
+        case_val = at("case_no")
+        date_val = at("collection_date")
+        pref_val = at("prefecture")
+        if not (
+            re.fullmatch(r"\d+例目", case_val)
+            or case_val in DASH_CHARS
+            or "疑い" in case_val
+        ):
+            return False
+        if not re.fullmatch(r"\d+/\d+", date_val):
+            return False
+        if not re.search(r"(?:北海道|東京都|(?:京都|大阪)府|.+県)$", pref_val):
+            return False
+        checked_rows += 1
+
+    return checked_rows > 0
+
+
 def detect_column_map(
     table: list[list[str | None]], debug: bool = False
 ) -> dict[str, int] | None:
@@ -207,12 +328,7 @@ def detect_column_map(
         if not row or len(row) < 10:
             continue
         cleaned = [normalize_text(cell) for cell in row]
-        if cleaned and (
-            re.match(r"^\d+例目$", cleaned[0])
-            or cleaned[0] in DASH_CHARS
-            or "疑い" in cleaned[0]
-            or (len(cleaned) > 1 and re.match(r"^\d+/\d+$", cleaned[1]))
-        ):
+        if _is_data_row_preview(cleaned):
             break
         header_rows.append(cleaned)
     if not header_rows:
@@ -274,7 +390,7 @@ def detect_column_map(
     missing = [key for key in REQUIRED_COLUMNS if key not in col_map]
     if missing:
         if debug:
-            logger.warning(f"[DEBUG] 必須列不足のためスキップ: {missing}")
+            logger.warning(f"[DEBUG] 必須列不足のため検出失敗: {missing}")
         return None
 
     if debug:
@@ -294,20 +410,40 @@ def parse_wildbird_pdf(
     """環境省の野鳥発生状況PDFから陽性確定事例（○例目）を抽出し、(事例リスト, 有効表検出フラグ) を返す"""
     cases: list[dict] = []
     active_col_map: dict[str, int] | None = None
+    active_col_count = 0
     found_valid_table = False
 
     with pdfplumber.open(io.BytesIO(pdf_bytes)) as pdf:
         for page_idx, page in enumerate(pdf.pages):
             tables = page.extract_tables()
-            for table in tables:
+            for table_idx, table in enumerate(tables):
                 if not table:
                     continue
+
+                has_header = table_has_header_rows(table)
                 detected = detect_column_map(table, debug=(debug and page_idx == 0))
+
                 if detected is not None:
                     active_col_map = detected
+                    active_col_count = max(len(r) for r in table if r)
                     found_valid_table = True
-                elif active_col_map is None:
-                    continue
+                elif has_header:
+                    raise ValueError(
+                        f"ページ{page_idx + 1}の表{table_idx + 1}に見出し行がありますが、必須列を検出できませんでした。"
+                        f"表形式変更の可能性があるため既存出力を保持して終了します。"
+                    )
+                elif active_col_map is not None and is_valid_continuation_table(
+                    table, active_col_map, active_col_count
+                ):
+                    if debug:
+                        logger.info(
+                            f"[DEBUG] ページ{page_idx + 1}の表{table_idx + 1}を同一レイアウトの続きとして解析します。"
+                        )
+                else:
+                    raise ValueError(
+                        f"ページ{page_idx + 1}の表{table_idx + 1}の見出しまたは同一レイアウト構造を確認できませんでした。"
+                        f"既存出力を保持して終了します。"
+                    )
 
                 for row in table:
                     cleaned = [normalize_text(cell) for cell in row]
@@ -394,10 +530,12 @@ def parse_wildbird_pdf(
 def validate_parsed_cases(
     cases: list[dict],
     found_valid_table: bool,
-    prev_cases: list[dict],
+    baseline_count: int | None,
+    baseline_max_case_no: int | None,
+    has_existing_artifacts: bool,
     allow_decrease: bool = False,
 ) -> None:
-    """抽出結果の妥当性（表検出・0件拒否・番号の一意性/連続性・前回比後退）を検証する"""
+    """抽出結果の妥当性（表検出・0件拒否・番号の一意性/連続性・前回基準比の後退）を検証する"""
     if not found_valid_table:
         raise ValueError(
             "PDFから必須列を含む野鳥発生状況の表を検出できませんでした。既存出力を保持して終了します。"
@@ -421,27 +559,30 @@ def validate_parsed_cases(
     if sorted_nos != expected_nos:
         missing = sorted(set(range(1, max(sorted_nos) + 1)) - set(sorted_nos))
         raise ValueError(
-            f"抽出された事例番号が1からの連番になっていません（抽出数: {len(sorted_nos)}件, 最小: {min(sorted_nos)}, 最大: {max(sorted_nos)}, 欠番例: {missing[:10]}）。既存出力を保持して終了します。"
+            f"抽出された事例番号が1からの連番になっていません"
+            f"（抽出数: {len(sorted_nos)}件, 最小: {min(sorted_nos)}, 最大: {max(sorted_nos)}, 欠番例: {missing[:10]}）。"
+            f"既存出力を保持して終了します。"
         )
 
-    if prev_cases:
-        prev_nos = [
-            int(c["case_no"])
-            for c in prev_cases
-            if isinstance(c, dict) and isinstance(c.get("case_no"), int)
-        ]
-        if prev_nos:
-            prev_count = len(prev_cases)
-            prev_max = max(prev_nos)
-            new_count = len(cases)
-            new_max = max(sorted_nos)
-            if not allow_decrease and (new_count < prev_count or new_max < prev_max):
-                raise ValueError(
-                    f"事例数または最大事例番号が前回より減少しました"
-                    f"（前回: {prev_count}件 / 最大{prev_max}例目 -> 今回: {new_count}件 / 最大{new_max}例目）。"
-                    f"途中までのPDFや欠損の可能性があるため既存出力を保持します。"
-                    f"環境省の公表訂正による減少の場合は --allow-decrease を指定して実行してください。"
-                )
+    # 既存の出力ファイルが存在するにもかかわらず前回の基準値を一切復元できない場合は、
+    # 破損したコピーを初回取得と同等に扱って上書きしないよう明示的に拒否する
+    if has_existing_artifacts and (baseline_count is None or baseline_max_case_no is None):
+        if not allow_decrease:
+            raise ValueError(
+                "既存の出力ファイルが存在しますが、前回の件数・最大事例番号をJSON・HTML・状態ファイルのいずれからも復元できませんでした。"
+                "破損コピーへの誤上書きを防ぐため処理を中止します。内容を確認のうえ更新する場合は --allow-decrease を指定してください。"
+            )
+
+    if baseline_count is not None and baseline_max_case_no is not None:
+        new_count = len(cases)
+        new_max = max(sorted_nos)
+        if not allow_decrease and (new_count < baseline_count or new_max < baseline_max_case_no):
+            raise ValueError(
+                f"事例数または最大事例番号が前回より減少しました"
+                f"（前回基準: {baseline_count}件 / 最大{baseline_max_case_no}例目 -> 今回: {new_count}件 / 最大{new_max}例目）。"
+                f"途中までのPDFや欠損の可能性があるため既存出力を保持します。"
+                f"環境省の公表訂正による減少の場合は --allow-decrease を指定して実行してください。"
+            )
 
 
 # ==========================================
@@ -525,75 +666,181 @@ def attach_coordinates(
 
 
 # ==========================================
-# 生成物検証・単一HTML生成・原子置換
+# 生成物検証・単一HTML生成・ロールバック付き置換
 # ==========================================
-def is_valid_json_file(json_path: str) -> tuple[bool, list[dict]]:
-    """既存データJSONが有効な構造を持つか検証し、(有効フラグ, cases) を返す"""
-    if not os.path.exists(json_path):
-        return False, []
-    try:
-        with open(json_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception:
-        return False, []
-
+def validate_payload_dict(data: object) -> bool:
+    """データJSON／HTML埋込JSONの辞書構造・事例番号連番・必須項目を検証する"""
     if not isinstance(data, dict):
-        return False, []
+        return False
+    source_pdf = data.get("source_pdf")
+    if not isinstance(source_pdf, str) or not source_pdf.strip():
+        return False
     cases = data.get("cases")
     if not isinstance(cases, list) or len(cases) == 0:
-        return False, []
+        return False
     if data.get("total_records") != len(cases):
-        return False, []
-    if not data.get("source_pdf"):
-        return False, []
-    if not all(isinstance(c, dict) and isinstance(c.get("case_no"), int) for c in cases):
-        return False, []
-    return True, cases
-
-
-def is_valid_html_file(html_path: str) -> bool:
-    """既存HTMLファイルが埋め込みデータを含む有効な単一HTMLか検証する"""
-    if not os.path.exists(html_path):
-        return False
-    try:
-        with open(html_path, "r", encoding="utf-8") as f:
-            content = f.read()
-    except Exception:
         return False
 
-    if not content.strip():
-        return False
-    if HTML_PLACEHOLDER in content:
-        return False
-    if "const EMBEDDED_DATA = {" not in content:
-        return False
-    if "</html>" not in content:
+    case_nos: list[int] = []
+    for c in cases:
+        if not isinstance(c, dict):
+            return False
+        no = c.get("case_no")
+        if not isinstance(no, int) or isinstance(no, bool) or no < 1:
+            return False
+        for field in REQUIRED_CASE_STR_FIELDS:
+            val = c.get(field)
+            if not isinstance(val, str) or not val.strip():
+                return False
+        case_nos.append(no)
+
+    if sorted(case_nos) != list(range(1, len(case_nos) + 1)):
         return False
     return True
 
 
-def is_valid_state_file(state_path: str) -> tuple[bool, dict]:
-    """既存状態ファイルが有効なJSONか検証し、(有効フラグ, state) を返す"""
+def load_valid_json_file(json_path: str) -> tuple[bool, dict | None]:
+    """既存データJSONを読み込んで構造検証し、(有効フラグ, data) を返す"""
+    if not os.path.exists(json_path):
+        return False, None
+    try:
+        with open(json_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return False, None
+
+    if not validate_payload_dict(data):
+        return False, None
+    return True, data
+
+
+def load_valid_html_file(html_path: str) -> tuple[bool, dict | None]:
+    """既存HTMLの埋込JSON（EMBEDDED_DATA）を実際にデコード・構造検証し、(有効フラグ, data) を返す"""
+    if not os.path.exists(html_path):
+        return False, None
+    try:
+        with open(html_path, "r", encoding="utf-8") as f:
+            content = f.read()
+    except Exception:
+        return False, None
+
+    if not content.strip() or HTML_PLACEHOLDER in content or "</html>" not in content:
+        return False, None
+
+    marker_pos = content.find(EMBEDDED_DATA_MARKER)
+    if marker_pos == -1:
+        return False, None
+
+    json_start = marker_pos + len(EMBEDDED_DATA_MARKER)
+    while json_start < len(content) and content[json_start].isspace():
+        json_start += 1
+    if json_start >= len(content) or content[json_start] != "{":
+        return False, None
+
+    try:
+        decoder = json.JSONDecoder()
+        data, end_idx = decoder.raw_decode(content, json_start)
+    except Exception:
+        return False, None
+
+    tail = content[end_idx:].lstrip()
+    if not tail.startswith(";"):
+        return False, None
+
+    if not validate_payload_dict(data):
+        return False, None
+    return True, data
+
+
+def load_valid_state_file(state_path: str) -> tuple[bool, dict | None]:
+    """既存状態ファイルを読み込んで基本構造を検証し、(有効フラグ, state) を返す"""
     if not os.path.exists(state_path):
-        return False, {}
+        return False, None
     try:
         with open(state_path, "r", encoding="utf-8") as f:
             state = json.load(f)
     except Exception:
-        return False, {}
+        return False, None
 
     if not isinstance(state, dict):
-        return False, {}
-    if not state.get("pdf_hash") or not state.get("pdf_url"):
-        return False, {}
+        return False, None
+    if not isinstance(state.get("pdf_hash"), str) or not state["pdf_hash"].strip():
+        return False, None
+    if not isinstance(state.get("pdf_url"), str) or not state["pdf_url"].strip():
+        return False, None
     return True, state
+
+
+def are_outputs_consistent(
+    json_data: dict | None,
+    html_data: dict | None,
+    state_data: dict | None,
+) -> bool:
+    """JSON・HTML埋込データ・状態ファイルの3者間でデータ識別子と件数・最大番号が一致するか確認する"""
+    if json_data is None or html_data is None or state_data is None:
+        return False
+
+    json_hash = compute_data_hash(json_data)
+    html_hash = compute_data_hash(html_data)
+    if json_hash != html_hash:
+        return False
+
+    json_count = json_data["total_records"]
+    html_count = html_data["total_records"]
+    if json_count != html_count:
+        return False
+
+    max_case_no = max(c["case_no"] for c in json_data["cases"])
+    if state_data.get("data_hash") != json_hash:
+        return False
+    if state_data.get("total_records") != json_count:
+        return False
+    if state_data.get("max_case_no") != max_case_no:
+        return False
+    return True
+
+
+def resolve_baseline(
+    json_data: dict | None,
+    html_data: dict | None,
+    state_data: dict | None,
+) -> tuple[int | None, int | None, list[dict]]:
+    """有効なJSON・HTML埋込データ・状態ファイルから前回の件数・最大事例番号・比較用事例リストを復元する"""
+    counts: list[int] = []
+    max_nos: list[int] = []
+    prev_cases: list[dict] = []
+
+    if json_data is not None:
+        cases = json_data["cases"]
+        counts.append(len(cases))
+        max_nos.append(max(c["case_no"] for c in cases))
+        prev_cases = cases
+
+    if html_data is not None:
+        cases = html_data["cases"]
+        counts.append(len(cases))
+        max_nos.append(max(c["case_no"] for c in cases))
+        if not prev_cases:
+            prev_cases = cases
+
+    if state_data is not None:
+        st_count = state_data.get("total_records")
+        st_max = state_data.get("max_case_no")
+        if isinstance(st_count, int) and not isinstance(st_count, bool) and st_count > 0:
+            counts.append(st_count)
+        if isinstance(st_max, int) and not isinstance(st_max, bool) and st_max > 0:
+            max_nos.append(st_max)
+
+    baseline_count = max(counts) if counts else None
+    baseline_max = max(max_nos) if max_nos else None
+    return baseline_count, baseline_max, prev_cases
 
 
 def render_standalone_html(
     output_data: dict,
     template_path: str = TEMPLATE_HTML,
 ) -> str:
-    """テンプレートHTMLにJSONデータを埋め込み、生成HTMLを検証して文字列で返す"""
+    """テンプレートHTMLにJSONデータを埋め込み、生成HTMLをデコード検証して文字列で返す"""
     if not os.path.exists(template_path):
         raise FileNotFoundError(f"HTMLテンプレートが見つかりません: {template_path}")
 
@@ -608,7 +855,7 @@ def render_standalone_html(
     json_str = json.dumps(output_data, ensure_ascii=False).replace("</", "<\\/")
     final_html = html_content.replace(HTML_PLACEHOLDER, json_str, 1)
 
-    if HTML_PLACEHOLDER in final_html or "const EMBEDDED_DATA = {" not in final_html or "</html>" not in final_html:
+    if HTML_PLACEHOLDER in final_html or "</html>" not in final_html:
         raise ValueError("生成したHTMLの検証に失敗しました。")
 
     return final_html
@@ -622,47 +869,70 @@ def write_all_outputs_atomically(
     html_path: str = OUTPUT_HTML,
     state_path: str = STATE_FILE,
 ) -> None:
-    """全出力を一時ファイルに生成・検証したうえで置換し、状態ファイルを最後に更新する"""
-    json_tmp = f"{json_path}.tmp"
-    html_tmp = f"{html_path}.tmp"
-    state_tmp = f"{state_path}.tmp"
-    tmp_files = [json_tmp, html_tmp, state_tmp]
+    """全出力を一時ファイルに生成・整合検証したうえで置換し、途中失敗時は置換済みファイルをロールバックする"""
+    targets = [
+        (json_path, f"{json_path}.tmp", f"{json_path}.bak"),
+        (html_path, f"{html_path}.tmp", f"{html_path}.bak"),
+        (state_path, f"{state_path}.tmp", f"{state_path}.bak"),
+    ]
+    replaced: list[tuple[str, str, bool]] = []
 
     try:
-        for path in (json_path, html_path, state_path):
+        for path, _, _ in targets:
             parent = os.path.dirname(path)
             if parent:
                 os.makedirs(parent, exist_ok=True)
 
-        with open(json_tmp, "w", encoding="utf-8") as f:
+        # 1. 一時ファイルへ書き出し
+        with open(targets[0][1], "w", encoding="utf-8") as f:
             json.dump(output_data, f, ensure_ascii=False, indent=2)
-        ok_json, _ = is_valid_json_file(json_tmp)
-        if not ok_json:
-            raise ValueError("一時JSONファイルの検証に失敗しました。")
-
-        with open(html_tmp, "w", encoding="utf-8") as f:
+        with open(targets[1][1], "w", encoding="utf-8") as f:
             f.write(final_html)
-        if not is_valid_html_file(html_tmp):
-            raise ValueError("一時HTMLファイルの検証に失敗しました。")
-
-        with open(state_tmp, "w", encoding="utf-8") as f:
+        with open(targets[2][1], "w", encoding="utf-8") as f:
             json.dump(state_data, f, ensure_ascii=False, indent=2)
-        ok_state, _ = is_valid_state_file(state_tmp)
-        if not ok_state:
-            raise ValueError("一時状態ファイルの検証に失敗しました。")
 
-        # 全出力の生成・検証完了後に置換（状態ファイルを最後に更新）
-        os.replace(json_tmp, json_path)
-        os.replace(html_tmp, html_path)
-        os.replace(state_tmp, state_path)
+        # 2. 全一時ファイルの構造・3者整合性を検証
+        ok_json, tmp_json_data = load_valid_json_file(targets[0][1])
+        ok_html, tmp_html_data = load_valid_html_file(targets[1][1])
+        ok_state, tmp_state_data = load_valid_state_file(targets[2][1])
+        if not (ok_json and ok_html and ok_state):
+            raise ValueError("一時出力ファイルの構造検証に失敗しました。")
+        if not are_outputs_consistent(tmp_json_data, tmp_html_data, tmp_state_data):
+            raise ValueError("一時出力ファイル間の整合性検証に失敗しました。")
+
+        # 3. 置換前に既存ファイルのバックアップを作成
+        existed_map: dict[str, bool] = {}
+        for path, _, bak in targets:
+            existed = os.path.exists(path)
+            existed_map[path] = existed
+            if existed:
+                shutil.copy2(path, bak)
+
+        # 4. 置換実行（状態ファイルを最後に更新）。途中失敗時は置換済みを元に戻す
+        for path, tmp, bak in targets:
+            os.replace(tmp, path)
+            replaced.append((path, bak, existed_map[path]))
     except Exception:
-        for tmp in tmp_files:
-            if os.path.exists(tmp):
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
+        for path, bak, existed in reversed(replaced):
+            try:
+                if existed and os.path.exists(bak):
+                    try:
+                        os.replace(bak, path)
+                    except OSError:
+                        shutil.copy2(bak, path)
+                elif not existed and os.path.exists(path):
+                    os.remove(path)
+            except Exception as rb_err:
+                logger.error(f"ロールバックに失敗しました ({path}): {rb_err}")
         raise
+    finally:
+        for _, tmp, bak in targets:
+            for extra in (tmp, bak):
+                if os.path.exists(extra):
+                    try:
+                        os.remove(extra)
+                    except OSError:
+                        pass
 
 
 # ==========================================
@@ -709,7 +979,7 @@ def main() -> None:
     parser.add_argument(
         "--allow-decrease",
         action="store_true",
-        help="環境省の公表訂正等で事例数・最大事例番号が減少した場合に更新を許可する",
+        help="環境省の公表訂正等で事例数・最大事例番号が減少した場合や基準復元不能時に更新を許可する",
     )
     args = parser.parse_args()
 
@@ -725,37 +995,54 @@ def main() -> None:
     pdf_bytes = pdf_resp.content
     pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()
 
-    state_valid, prev_state = is_valid_state_file(STATE_FILE)
-    json_valid, prev_cases = is_valid_json_file(OUTPUT_JSON)
-    html_valid = is_valid_html_file(OUTPUT_HTML)
-    outputs_valid = state_valid and json_valid and html_valid
+    has_existing_artifacts = any(
+        os.path.exists(p) for p in (OUTPUT_JSON, OUTPUT_HTML, STATE_FILE)
+    )
+    state_valid, prev_state = load_valid_state_file(STATE_FILE)
+    json_valid, prev_json_data = load_valid_json_file(OUTPUT_JSON)
+    html_valid, prev_html_data = load_valid_html_file(OUTPUT_HTML)
+    outputs_consistent = (
+        state_valid
+        and json_valid
+        and html_valid
+        and are_outputs_consistent(prev_json_data, prev_html_data, prev_state)
+    )
 
     pdf_changed = (
         not state_valid
+        or prev_state is None
         or prev_state.get("pdf_hash") != pdf_hash
         or prev_state.get("pdf_url") != pdf_url
     )
 
-    if not args.force and not pdf_changed and outputs_valid:
+    if not args.force and not pdf_changed and outputs_consistent:
         logger.info("発生状況PDFに変動はありません。処理を終了します。")
         return
 
-    if not outputs_valid and not pdf_changed:
+    if not outputs_consistent and not pdf_changed:
         logger.warning(
-            "既存出力に欠落または破損を検出しました（json=%s, html=%s, state=%s）。再生成します。",
+            "既存出力に欠落・破損またはファイル間不整合を検出しました"
+            "（json=%s, html=%s, state=%s, consistent=%s）。再生成します。",
             json_valid,
             html_valid,
             state_valid,
+            outputs_consistent,
         )
+
+    baseline_count, baseline_max_case_no, prev_cases = resolve_baseline(
+        prev_json_data, prev_html_data, prev_state
+    )
 
     logger.info(f"PDFを解析します: {pdf_url} ({as_of or '時点記載なし'})")
     cases, found_valid_table = parse_wildbird_pdf(pdf_bytes, press_urls, debug=args.debug)
 
-    # 書き込み前に表構造・番号連続性・前回比後退を検証（--force 時も必ず実施）
+    # 書き込み前に表構造・番号連続性・前回基準比の後退を検証（--force 時も必ず実施）
     validate_parsed_cases(
         cases,
         found_valid_table=found_valid_table,
-        prev_cases=prev_cases,
+        baseline_count=baseline_count,
+        baseline_max_case_no=baseline_max_case_no,
+        has_existing_artifacts=has_existing_artifacts,
         allow_decrease=args.allow_decrease,
     )
     cases.sort(key=lambda c: c["case_no"])
@@ -776,14 +1063,18 @@ def main() -> None:
     # テンプレート検証と単一HTML生成（異常時はここで例外送出し既存ファイルを保護）
     final_html = render_standalone_html(output_data, template_path=TEMPLATE_HTML)
 
+    data_hash = compute_data_hash(output_data)
     state_data = {
         "pdf_url": pdf_url,
         "pdf_hash": pdf_hash,
         "as_of": as_of or "不明",
+        "total_records": len(cases),
+        "max_case_no": max(c["case_no"] for c in cases),
+        "data_hash": data_hash,
         "last_updated": output_data["updated_at"],
     }
 
-    # 全出力の生成・検証を終えてから置換（状態ファイルは最後に更新）
+    # 全出力の生成・整合検証を終えてから置換（途中失敗時はロールバック、状態ファイルは最後に更新）
     write_all_outputs_atomically(output_data, final_html, state_data)
     logger.info(f"単一HTML出力完了: {OUTPUT_HTML}")
 

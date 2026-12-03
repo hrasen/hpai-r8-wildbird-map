@@ -17,11 +17,11 @@
 ## 更新間隔・自動更新・異常時の保護
 
 - `.github/workflows/update-hpai.yml` により、**毎時15分（JST / `cron: "15 * * * *"`）** および手動実行（`workflow_dispatch`）で `python hpai_monitor.py` を実行します。依存関係はワークフロー・ローカルともに `pip install -r requirements.txt` に統一しています。
-- 取得したPDFのURLおよびSHA-256ハッシュを `hpai_state.json` と比較し、かつ既存の `index.html`・`hpai_r8_wildbird_data.json`・`hpai_state.json` がすべて有効な場合のみ「変動なし」として終了します。
-- 既存の出力ファイルが欠落または破損している場合は、PDFに変化がなくても自動的に再生成します。
-- 書き込み前に、PDFからの表・必須列の検出、0件拒否、事例番号の一意性・連続性（1〜Nの連番）、既存の件数・最大事例番号からの予期しない減少、および `map_template.html` の有効性を検証します。リンク不明・検証失敗・テンプレート不備の場合は、既存の3ファイル（`index.html` / `hpai_r8_wildbird_data.json` / `hpai_state.json`）を変更せず保持し、0以外の終了コードで異常終了します。
-- 検証を通過した場合のみ全出力を一時ファイルへ生成・検証したうえで置換し、状態ファイル（`hpai_state.json`）を最後に更新します。
-- 変更があった場合はリポジトリへ自動コミット・プッシュしたうえで、`actions/upload-pages-artifact` と `actions/deploy-pages` により GitHub Pages へ明示的にデプロイします。
+- 取得したPDFのURLおよびSHA-256ハッシュを `hpai_state.json` と比較し、かつ `index.html`（埋め込みJSONのデコード検証を含む）・`hpai_r8_wildbird_data.json`・`hpai_state.json` の3者間でデータ識別子（`data_hash`）と件数・最大事例番号が一致している場合のみ「変動なし」として終了します。
+- 既存の出力ファイルに欠落・構文破損・3者間の食い違いがある場合は、PDFに変化がなくても自動的に再生成します。
+- 書き込み前に、PDF全ページの表構造と必須列の検出（後続ページで見出しが変化した表は解析失敗とし、見出し省略時は同一レイアウト構造を確認できた場合のみ継続）、0件拒否、事例番号の一意性・連続性（1〜Nの連番）、JSON・HTML・状態ファイルから復元した前回基準（件数・最大事例番号）からの予期しない減少、および `map_template.html` の有効性を検証します。リンク不明・検証失敗・テンプレート不備・既存ファイル破損による基準復元不能時は、既存の3ファイルを変更せず保持し、0以外の終了コードで異常終了します。
+- 検証を通過した場合のみ全出力を一時ファイルへ生成・3者整合検証したうえでバックアップを取りながら置換し、状態ファイル（`hpai_state.json`）を最後に更新します。置換の途中で失敗した場合は置換済みファイルをロールバックし、万一不整合が残った場合も次回実行で検知して復旧します。
+- 変更があった場合はリポジトリへ自動コミット・プッシュします。また、push 後の Pages デプロイ失敗時にも次回定期実行で自動的に再試行できるよう、正常に完了した実行のたびに `actions/upload-pages-artifact` と `actions/deploy-pages` で GitHub Pages へ明示デプロイします。
 
 ## GitHub Pages の公開設定と手順
 
@@ -29,7 +29,7 @@
 
 1. GitHub 上の対象リポジトリで **Settings** → **Pages** を開く。
 2. **Build and deployment** の **Source** を **GitHub Actions** に変更する。
-3. **Actions** タブから **Update HPAI Wildbird Map** を選択し、**Run workflow** を実行して初回公開する（以降は毎時15分の定期実行で更新があった際に自動デプロイされます）。
+3. **Actions** タブから **Update HPAI Wildbird Map** を選択し、**Run workflow** を実行して初回公開する（以降は毎時15分の定期実行が正常終了するたびに自動デプロイされ、一時的なデプロイ失敗時も次回実行で自動再試行されます）。
 
 ## 元リポジトリ（家きん版 `hrasen/hpai-r8-map`）との違い
 
