@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>令和8年度 高病原性鳥インフルエンザ 国内発生マップ</title>
+  <title>令和8(2026)年シーズン 高病原性鳥インフルエンザ 野鳥発生マップ</title>
   <style>/* Leaflet 1.9.4 CSS */
 /* required styles */
 
@@ -871,6 +871,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
     }
     .badge-active { background: #fee2e2; color: #b91c1c; }
     .badge-done { background: #dcfce7; color: #15803d; }
+    .badge-rare { background: #fef3c7; color: #92400e; margin-left: 4px; }
 
     .card-meta {
       font-size: 0.78rem;
@@ -1015,9 +1016,9 @@ svg.leaflet-image-layer.leaflet-interactive path {
 </head>
 <body>
   <header>
-    <h1>令和8年度 高病原性鳥インフルエンザ 国内発生マップ</h1>
+    <h1>令和8(2026)年シーズン 高病原性鳥インフルエンザ 野鳥発生マップ</h1>
     <div class="meta-bar">
-      <span id="updatedAt">更新日時: 読み込み中 (v2.3)...</span>
+      <span id="updatedAt">更新日時: 読み込み中...</span>
       <span id="sourceLinks"></span>
       <label class="file-btn" for="fileInput">JSONを手動読込</label>
       <input type="file" id="fileInput" accept=".json,application/json" />
@@ -1028,32 +1029,32 @@ svg.leaflet-image-layer.leaflet-interactive path {
     <div id="map"></div>
     <aside class="sidebar">
       <div class="sidebar-header">
-        <span>発生事例一覧</span>
+        <span>陽性確定事例一覧</span>
         <div class="legend">
-          <span><span class="dot dot-active"></span>殺処分中</span>
-          <span><span class="dot dot-done"></span>完了</span>
+          <span><span class="dot dot-active"></span>監視区域指定中</span>
+          <span><span class="dot dot-done"></span>解除済</span>
         </div>
       </div>
 
       <div class="summary-grid">
         <div class="summary-card">
-          <div class="summary-label">抽出件数</div>
+          <div class="summary-label">陽性確定件数</div>
           <div class="summary-value" id="statTotal">-</div>
         </div>
         <div class="summary-card">
-          <div class="summary-label">殺処分中</div>
+          <div class="summary-label">監視区域指定中</div>
           <div class="summary-value active" id="statActive">-</div>
         </div>
         <div class="summary-card">
-          <div class="summary-label">対象羽数計</div>
+          <div class="summary-label">陽性数計</div>
           <div class="summary-value" id="statBirds">-</div>
         </div>
       </div>
 
       <div class="filter-bar">
         <button class="filter-btn active" data-filter="all">すべて</button>
-        <button class="filter-btn" data-filter="active">殺処分中</button>
-        <button class="filter-btn" data-filter="done">完了</button>
+        <button class="filter-btn" data-filter="active">監視区域指定中</button>
+        <button class="filter-btn" data-filter="done">解除済</button>
       </div>
 
       <div class="case-list" id="caseList"></div>
@@ -1105,15 +1106,8 @@ svg.leaflet-image-layer.leaflet-interactive path {
       });
     }
 
-    // 既知の発生市町村座標（初回即時描画用・未知の市町村は国土地理院APIで自動解決）
-    const KNOWN_COORDS = {
-      "京都府亀岡市": [35.0136, 135.5736],
-      "千葉県旭市": [35.7204, 140.6463],
-      "愛知県豊橋市": [34.7692, 137.3915],
-      "新潟県阿賀町": [37.6808, 139.4614],
-      "新潟県新発田市": [37.9479, 139.3277],
-      "埼玉県杉戸町": [36.0260, 139.7366]
-    };
+    // 既知の発生市町村座標（通常はPython側でCSV座標を付与済。未知の市町村は国土地理院APIで自動解決）
+    const KNOWN_COORDS = {};
 
     // 都道府県庁所在地（ジオコーディング失敗時のフォールバック）
     const PREF_FALLBACK_COORDS = {
@@ -1135,7 +1129,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
       "鹿児島県": [31.5602, 130.5581], "沖縄県": [26.2124, 127.6809]
     };
 
-    const GEO_CACHE_KEY = "hpai_r8_geo_cache_v1";
+    const GEO_CACHE_KEY = "hpai_r8_wildbird_geo_cache_v1";
     let geoCache = {};
     try {
       geoCache = JSON.parse(localStorage.getItem(GEO_CACHE_KEY) || "{}");
@@ -1173,18 +1167,8 @@ svg.leaflet-image-layer.leaflet-interactive path {
     }
 
     function isCompletedCase(c) {
-      if (c.status) return c.status.includes("完了");
-      if (c.control_status) return c.control_status.includes("完了");
+      if (c.status) return c.status.includes("解除");
       return false;
-    }
-
-    function formatBirds(num) {
-      if (num == null || Number.isNaN(num)) return "-";
-      if (num >= 10000) {
-        const man = num / 10000;
-        return `約${Number.isInteger(man) ? man : man.toFixed(1)}万羽`;
-      }
-      return `${num.toLocaleString("ja-JP")}羽`;
     }
 
     async function geocodeCase(c) {
@@ -1233,9 +1217,9 @@ svg.leaflet-image-layer.leaflet-interactive path {
     }
 
     function createMarkerIcon(c, done) {
-      const birds = c.target_birds_num || 0;
-      const size = birds >= 150000 ? 34 : birds >= 50000 ? 30 : 26;
-      const label = String(c.case_no).replace("-関連", "関");
+      const pos = Number(c.positive_count) || 1;
+      const size = pos >= 5 ? 30 : pos >= 2 ? 28 : 26;
+      const label = String(c.case_no);
       return L.divIcon({
         className: "",
         html: `<div class="marker-pin ${done ? "marker-done" : "marker-active"}" style="width:${size}px;height:${size}px;">${escapeHtml(label)}</div>`,
@@ -1245,56 +1229,45 @@ svg.leaflet-image-layer.leaflet-interactive path {
       });
     }
 
-    function formatProgressSummary(c, done) {
-      const rate = c.progress_rate != null ? c.progress_rate : (done ? 100 : null);
-      const culled = c.culled_birds_num;
-      const target = c.target_birds_num;
-      if (culled != null && target != null && !done) {
-        return `${culled.toLocaleString("ja-JP")}羽 / 約${target.toLocaleString("ja-JP")}羽 (${rate != null ? `${rate}%` : "-"})`;
-      }
-      if (culled != null) {
-        return `${culled.toLocaleString("ja-JP")}羽${rate != null ? ` (${rate}%)` : ""}`;
-      }
-      return rate != null ? `${rate}%` : "確認中";
-    }
-
-    function buildCaseLinksHtml(c, cls) {
+    function buildCaseLinksHtml(c, cls, sourcePdf) {
       const items = [];
-      if (c.maff_press_url) {
+      if (c.moe_press_url) {
         items.push(
-          `<a class="link-pill maff" href="${escapeHtml(c.maff_press_url)}" target="_blank" rel="noopener">農水省 報道発表 ↗</a>`
+          `<a class="link-pill maff" href="${escapeHtml(c.moe_press_url)}" target="_blank" rel="noopener">環境省 報道発表 ↗</a>`
         );
       }
-      const prefUrl = c.pref_press_url || c.pref_portal_url;
-      if (prefUrl) {
+      if (sourcePdf) {
         items.push(
-          `<a class="link-pill pref" href="${escapeHtml(prefUrl)}" target="_blank" rel="noopener">${escapeHtml(c.prefecture || "都道府県")}公表（殺処分実績） ↗</a>`
+          `<a class="link-pill pref" href="${escapeHtml(sourcePdf)}" target="_blank" rel="noopener">環境省 発生状況PDF ↗</a>`
         );
       }
       return items.length ? `<div class="${cls}">${items.join("")}</div>` : "";
     }
 
-    function buildPopupHtml(c, done) {
-      const statusText = c.status || (done ? "殺処分完了" : "殺処分中");
-      const progressText = formatProgressSummary(c, done);
-      const timingRows = c.culling_start || c.culling_end
-        ? `
-          <div class="popup-row"><span class="popup-key">開始</span><span class="popup-val">${escapeHtml(c.culling_start || "-")}</span></div>
-          <div class="popup-row"><span class="popup-key">完了</span><span class="popup-val">${escapeHtml(c.culling_end || "実施中")}</span></div>
-        `
-        : `<div class="popup-row"><span class="popup-key">状況</span><span class="popup-val">${escapeHtml(c.control_status || "-")}</span></div>`;
+    function buildPopupHtml(c, done, sourcePdf) {
+      const statusText = c.status || (done ? "解除済" : "監視区域指定中");
+      const rapidText = c.rapid_test_date
+        ? `${c.rapid_test_result || "-"}（${c.rapid_test_date}）`
+        : (c.rapid_test_result || "-");
+      const rareText = c.is_rare_species ? "該当（国内希少野生動植物種）" : "非該当";
 
       return `
         <div class="popup-content">
-          <h3>事例 ${escapeHtml(c.case_no)}: ${escapeHtml(c.prefecture)} ${escapeHtml(c.municipality)}</h3>
-          <div class="popup-row"><span class="popup-key">施設</span><span class="popup-val">${escapeHtml(c.location_raw)}</span></div>
-          <div class="popup-row"><span class="popup-key">発生日</span><span class="popup-val">${escapeHtml(c.confirm_date || "-")}</span></div>
-          <div class="popup-row"><span class="popup-key">対象羽数</span><span class="popup-val">${escapeHtml(c.target_birds_info || "-")}</span></div>
+          <h3>野鳥 ${escapeHtml(c.case_no)}例目: ${escapeHtml(c.prefecture)} ${escapeHtml(c.municipality)}</h3>
+          <div class="popup-row"><span class="popup-key">都道府県内</span><span class="popup-val">${escapeHtml(c.pref_case_no || "不明")}</span></div>
+          <div class="popup-row"><span class="popup-key">回収・採取日</span><span class="popup-val">${escapeHtml(c.collection_date || "不明")}</span></div>
+          <div class="popup-row"><span class="popup-key">確定日</span><span class="popup-val">${escapeHtml(c.confirm_date || "不明")}</span></div>
+          <div class="popup-row"><span class="popup-key">検体の種類</span><span class="popup-val">${escapeHtml(c.sample_type || "不明")}</span></div>
+          <div class="popup-row"><span class="popup-key">鳥種</span><span class="popup-val">${escapeHtml(c.species || "不明")}</span></div>
+          <div class="popup-row"><span class="popup-key">希少種</span><span class="popup-val">${escapeHtml(rareText)}</span></div>
+          <div class="popup-row"><span class="popup-key">陽性数</span><span class="popup-val">${escapeHtml(c.positive_count_raw || "不明")}</span></div>
+          <div class="popup-row"><span class="popup-key">簡易検査</span><span class="popup-val">${escapeHtml(rapidText)}</span></div>
+          <div class="popup-row"><span class="popup-key">HA亜型</span><span class="popup-val">${escapeHtml(c.ha_subtype || "不明")}</span></div>
+          <div class="popup-row"><span class="popup-key">最終判定</span><span class="popup-val">${escapeHtml(c.final_result || "不明")}</span></div>
+          <div class="popup-row"><span class="popup-key">監視区域指定</span><span class="popup-val">${escapeHtml(c.zone_designated_date || "不明")}</span></div>
+          <div class="popup-row"><span class="popup-key">監視区域解除</span><span class="popup-val">${escapeHtml(c.zone_lifted_date || "不明")}</span></div>
           <div class="popup-row"><span class="popup-key">ステータス</span><span class="popup-val">${escapeHtml(statusText)}</span></div>
-          <div class="popup-row"><span class="popup-key">殺処分実績</span><span class="popup-val">${escapeHtml(progressText)}</span></div>
-          ${timingRows}
-          ${c.progress_note ? `<div class="popup-row"><span class="popup-key">公表元</span><span class="popup-val">${escapeHtml(c.progress_note)}</span></div>` : ""}
-          ${buildCaseLinksHtml(c, "popup-links")}
+          ${buildCaseLinksHtml(c, "popup-links", sourcePdf)}
         </div>
       `;
     }
@@ -1316,24 +1289,27 @@ svg.leaflet-image-layer.leaflet-interactive path {
     async function renderData(data) {
       currentData = data;
       const allCases = Array.isArray(data.cases) ? data.cases : [];
+      const sourcePdf = data.source_pdf || "";
 
+      const asOfLabel = data.as_of && data.as_of !== "不明" ? `（${data.as_of}）` : "";
       document.getElementById("updatedAt").textContent =
-        `更新日時: ${(data.updated_at || "-").replace("T", " ")}`;
+        `更新日時: ${(data.updated_at || "-").replace("T", " ")}${asOfLabel}`;
 
       const links = [];
       if (data.source_page) {
-        links.push(`<a href="${escapeHtml(data.source_page)}" target="_blank" rel="noopener">農水省ページ</a>`);
+        links.push(`<a href="${escapeHtml(data.source_page)}" target="_blank" rel="noopener">環境省ページ</a>`);
       }
-      if (data.source_pdf) {
-        links.push(`<a href="${escapeHtml(data.source_pdf)}" target="_blank" rel="noopener">進捗PDF</a>`);
+      if (sourcePdf) {
+        links.push(`<a href="${escapeHtml(sourcePdf)}" target="_blank" rel="noopener">発生状況PDF</a>`);
       }
       document.getElementById("sourceLinks").innerHTML = links.join(" / ");
 
       const activeCount = allCases.filter((c) => !isCompletedCase(c)).length;
-      const totalBirds = allCases.reduce((sum, c) => sum + (Number(c.target_birds_num) || 0), 0);
+      const totalPositive = allCases.reduce((sum, c) => sum + (Number(c.positive_count) || 0), 0);
       document.getElementById("statTotal").textContent = `${allCases.length}件`;
       document.getElementById("statActive").textContent = `${activeCount}件`;
-      document.getElementById("statBirds").textContent = totalBirds > 0 ? formatBirds(totalBirds) : "-";
+      document.getElementById("statBirds").textContent =
+        totalPositive > 0 ? `${totalPositive.toLocaleString("ja-JP")}` : "-";
 
       const filtered = allCases.filter((c) => {
         const done = isCompletedCase(c);
@@ -1357,32 +1333,24 @@ svg.leaflet-image-layer.leaflet-interactive path {
       filtered.forEach((c, idx) => {
         const key = `${c.case_no}-${idx}`;
         const done = isCompletedCase(c);
-        const rate = c.progress_rate != null ? c.progress_rate : (done ? 100 : null);
-        const progressSummary = formatProgressSummary(c, done);
+        const rareBadge = c.is_rare_species
+          ? `<span class="badge badge-rare">国内希少種</span>`
+          : "";
         const card = document.createElement("div");
         card.className = `case-card ${done ? "done" : ""}`;
         card.dataset.key = key;
         card.innerHTML = `
           <div class="card-top">
-            <div class="case-title">事例${escapeHtml(c.case_no)}：${escapeHtml(c.prefecture)} ${escapeHtml(c.municipality)}</div>
-            <span class="badge ${done ? "badge-done" : "badge-active"}">${escapeHtml(c.status || (done ? "殺処分完了" : "殺処分中"))}</span>
+            <div class="case-title">野鳥${escapeHtml(c.case_no)}例目：${escapeHtml(c.prefecture)} ${escapeHtml(c.municipality)}</div>
+            <span class="badge ${done ? "badge-done" : "badge-active"}">${escapeHtml(c.status || (done ? "解除済" : "監視区域指定中"))}</span>
           </div>
           <div class="card-meta">
-            <div>発生日: ${escapeHtml(c.confirm_date || "-")}</div>
-            <div>対象: ${escapeHtml(c.target_birds_info || "-")}</div>
-            ${c.culling_start ? `<div>開始: ${escapeHtml(c.culling_start)}${c.culling_end ? ` / 完了: ${escapeHtml(c.culling_end)}` : ""}</div>` : ""}
+            <div>鳥種・検体: ${escapeHtml(c.species || "不明")}（${escapeHtml(c.sample_type || "不明")}）${rareBadge}</div>
+            <div>回収・採取日: ${escapeHtml(c.collection_date || "不明")} / 確定日: ${escapeHtml(c.confirm_date || "不明")}</div>
+            <div>陽性数: ${escapeHtml(c.positive_count_raw || "不明")} / 亜型: ${escapeHtml(c.subtype || "不明")}</div>
+            <div>監視重点区域: 指定 ${escapeHtml(c.zone_designated_date || "不明")} / 解除 ${escapeHtml(c.zone_lifted_date || "不明")}</div>
           </div>
-          <div class="progress-wrap">
-            <div class="progress-label">
-              <span>殺処分実績</span>
-              <span>${escapeHtml(progressSummary)}</span>
-            </div>
-            <div class="progress-bar">
-              <div class="progress-fill ${done ? "done" : ""}" style="width:${rate != null ? Math.min(100, Math.max(0, rate)) : 0}%"></div>
-            </div>
-            ${c.progress_note ? `<div class="progress-note">${escapeHtml(c.progress_note)}</div>` : ""}
-          </div>
-          ${buildCaseLinksHtml(c, "card-links")}
+          ${buildCaseLinksHtml(c, "card-links", sourcePdf)}
         `;
         card.querySelectorAll("a.link-pill").forEach((a) => {
           a.addEventListener("click", (ev) => ev.stopPropagation());
@@ -1409,7 +1377,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
           bounds.push([lat, lng]);
 
           const marker = L.marker([lat, lng], { icon: createMarkerIcon(c, done) })
-            .bindPopup(buildPopupHtml(c, done))
+            .bindPopup(buildPopupHtml(c, done, sourcePdf))
             .addTo(markerLayer);
 
           marker.on("click", () => {
@@ -1467,7 +1435,7 @@ svg.leaflet-image-layer.leaflet-interactive path {
       renderData(EMBEDDED_DATA);
     } else {
       // テンプレート単体で開いた場合のフォールバック
-      fetch("./hpai_r8_data.json?t=" + Date.now())
+      fetch("./hpai_r8_wildbird_data.json?t=" + Date.now())
         .then((res) => {
           if (!res.ok) throw new Error("JSON not found");
           return res.json();
