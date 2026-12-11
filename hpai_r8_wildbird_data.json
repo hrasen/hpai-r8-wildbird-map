@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-10T15:49:11",
-  "as_of": "令和8年12月10日現在",
+  "updated_at": "2026-12-11T23:56:59",
+  "as_of": "令和8年12月11日現在",
   "source_page": "https://www.env.go.jp/nature/dobutsu/bird_flu/",
   "source_pdf": "https://www.env.go.jp/content/000438579.pdf",
-  "total_records": 58,
+  "total_records": 59,
   "cases": [
     {
       "case_no": 1,
@@ -1171,8 +1171,8 @@
       "rapid_test_date": "12/2",
       "ha_subtype": "H5亜型",
       "pathogenicity": "H5亜型高病原性",
-      "final_result": "検査中",
-      "subtype": "H5亜型（最終判定検査中）",
+      "final_result": "H5N9亜型高病原性",
+      "subtype": "H5N9亜型",
       "zone_designated_date": "12/4",
       "zone_lifted_date": "12/29予定",
       "status": "監視区域指定中",
@@ -1396,8 +1396,8 @@
       "rapid_test_date": "12/7",
       "ha_subtype": "H5亜型",
       "pathogenicity": "H5亜型高病原性",
-      "final_result": "検査中",
-      "subtype": "H5亜型（最終判定検査中）",
+      "final_result": "H5N9亜型高病原性",
+      "subtype": "H5N9亜型",
       "zone_designated_date": "12/8",
       "zone_lifted_date": "1/4予定",
       "status": "監視区域指定中",
@@ -1454,6 +1454,31 @@
       "moe_press_url": "",
       "lat": 43.072481,
       "lng": 141.348389
+    },
+    {
+      "case_no": 59,
+      "pref_case_no": "2例目",
+      "prefecture": "愛知県",
+      "municipality": "豊田市",
+      "collection_date": "12/8",
+      "confirm_date": "12/11",
+      "sample_type": "衰弱野鳥",
+      "species": "ハヤブサ",
+      "is_rare_species": true,
+      "positive_count": 1,
+      "positive_count_raw": "1",
+      "rapid_test_result": "簡易陽性",
+      "rapid_test_date": "12/8",
+      "ha_subtype": "H5亜型",
+      "pathogenicity": "H5亜型高病原性",
+      "final_result": "検査中",
+      "subtype": "H5亜型（最終判定検査中）",
+      "zone_designated_date": "12/8",
+      "zone_lifted_date": "1/5予定",
+      "status": "監視区域指定中",
+      "moe_press_url": "",
+      "lat": 35.083333,
+      "lng": 137.156389
     }
   ]
 }
