@@ -8,6 +8,7 @@ import math
 import os
 import re
 import shutil
+import time
 import unicodedata
 from collections import Counter
 from datetime import datetime
@@ -144,6 +145,37 @@ def setup_logger() -> logging.Logger:
 logger = setup_logger()
 
 
+# 環境省ページは GitHub Actions のIPに一時的に 403/429/5xx を返すことがある。
+# 一過性の拒否で失敗扱いにしないよう、待ち時間を伸ばしながら再試行する。
+RETRY_STATUS = {403, 408, 429, 500, 502, 503, 504}
+RETRY_WAITS = (15, 45, 90)
+
+
+def get_with_retry(url: str, timeout: int = 30) -> requests.Response:
+    attempts = len(RETRY_WAITS) + 1
+    for i in range(attempts):
+        try:
+            resp = requests.get(url, headers=HEADERS, timeout=timeout)
+            if resp.status_code in RETRY_STATUS and i < attempts - 1:
+                logger.warning(
+                    "HTTP %s for %s (attempt %d/%d), retrying in %ds",
+                    resp.status_code, url, i + 1, attempts, RETRY_WAITS[i],
+                )
+                time.sleep(RETRY_WAITS[i])
+                continue
+            resp.raise_for_status()
+            return resp
+        except (requests.ConnectionError, requests.Timeout) as exc:
+            if i >= attempts - 1:
+                raise
+            logger.warning(
+                "%s for %s (attempt %d/%d), retrying in %ds",
+                type(exc).__name__, url, i + 1, attempts, RETRY_WAITS[i],
+            )
+            time.sleep(RETRY_WAITS[i])
+    raise RuntimeError("unreachable")
+
+
 # ==========================================
 # テキスト正規化・数値抽出ユーティリティ
 # ==========================================
@@ -211,8 +243,7 @@ def compute_data_hash(data: dict) -> str:
 # ==========================================
 def fetch_page_links() -> tuple[str | None, str, dict[str, str]]:
     """環境省ページから令和8(2026)年シーズン野鳥発生状況PDFのURL・時点表記・報道発表リンクを取得する"""
-    resp = requests.get(BASE_URL, headers=HEADERS, timeout=30)
-    resp.raise_for_status()
+    resp = get_with_retry(BASE_URL, timeout=30)
     resp.encoding = resp.apparent_encoding
     soup = BeautifulSoup(resp.text, "html.parser")
 
@@ -990,8 +1021,7 @@ def main() -> None:
             "令和8(2026)年シーズンの野鳥発生状況PDFのリンクが見つかりませんでした。"
         )
 
-    pdf_resp = requests.get(pdf_url, headers=HEADERS, timeout=30)
-    pdf_resp.raise_for_status()
+    pdf_resp = get_with_retry(pdf_url, timeout=45)
     pdf_bytes = pdf_resp.content
     pdf_hash = hashlib.sha256(pdf_bytes).hexdigest()
 
