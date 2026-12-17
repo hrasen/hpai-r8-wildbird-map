@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-16T17:00:24",
-  "as_of": "令和8年12月16日現在",
+  "updated_at": "2026-12-17T15:38:36",
+  "as_of": "令和8年12月17日現在",
   "source_page": "https://www.env.go.jp/nature/dobutsu/bird_flu/",
   "source_pdf": "https://www.env.go.jp/content/000438579.pdf",
-  "total_records": 68,
+  "total_records": 69,
   "cases": [
     {
       "case_no": 1,
@@ -1671,8 +1671,8 @@
       "rapid_test_date": "",
       "ha_subtype": "H5亜型",
       "pathogenicity": "H5亜型高病原性",
-      "final_result": "検査中",
-      "subtype": "H5亜型（最終判定検査中）",
+      "final_result": "H5N1亜型高病原性",
+      "subtype": "H5N1亜型",
       "zone_designated_date": "12/15",
       "zone_lifted_date": "1/11予定",
       "status": "監視区域指定中",
@@ -1704,6 +1704,31 @@
       "moe_press_url": "",
       "lat": 43.330074,
       "lng": 145.594872
+    },
+    {
+      "case_no": 69,
+      "pref_case_no": "3例目",
+      "prefecture": "秋田県",
+      "municipality": "秋田市",
+      "collection_date": "12/15",
+      "confirm_date": "12/17",
+      "sample_type": "死亡野鳥",
+      "species": "ノスリ",
+      "is_rare_species": false,
+      "positive_count": 1,
+      "positive_count_raw": "1",
+      "rapid_test_result": "未実施・記載なし",
+      "rapid_test_date": "",
+      "ha_subtype": "H5亜型",
+      "pathogenicity": "H5亜型高病原性",
+      "final_result": "検査中",
+      "subtype": "H5亜型（最終判定検査中）",
+      "zone_designated_date": "12/17",
+      "zone_lifted_date": "1/12予定",
+      "status": "監視区域指定中",
+      "moe_press_url": "",
+      "lat": 39.719722,
+      "lng": 140.1025
     }
   ]
 }
