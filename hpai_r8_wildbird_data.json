@@ -1,9 +1,9 @@
 {
-  "updated_at": "2026-12-23T22:37:39",
-  "as_of": "令和8年12月23日現在",
+  "updated_at": "2026-12-24T15:00:36",
+  "as_of": "令和8年12月24日現在",
   "source_page": "https://www.env.go.jp/nature/dobutsu/bird_flu/",
   "source_pdf": "https://www.env.go.jp/content/000438579.pdf",
-  "total_records": 76,
+  "total_records": 77,
   "cases": [
     {
       "case_no": 1,
@@ -1024,8 +1024,8 @@
       "final_result": "H5N1亜型高病原性",
       "subtype": "H5N1亜型",
       "zone_designated_date": "11/30",
-      "zone_lifted_date": "12/23予定",
-      "status": "監視区域指定中",
+      "zone_lifted_date": "12/23解除",
+      "status": "解除済",
       "moe_press_url": "",
       "lat": 42.984923,
       "lng": 144.38171
@@ -1871,8 +1871,8 @@
       "rapid_test_date": "12/21",
       "ha_subtype": "H5亜型",
       "pathogenicity": "H5亜型高病原性",
-      "final_result": "検査中",
-      "subtype": "H5亜型（最終判定検査中）",
+      "final_result": "H5N1亜型高病原性",
+      "subtype": "H5N1亜型",
       "zone_designated_date": "12/22",
       "zone_lifted_date": "1/18予定",
       "status": "監視区域指定中",
@@ -1904,6 +1904,31 @@
       "moe_press_url": "",
       "lat": 43.051944,
       "lng": 144.8475
+    },
+    {
+      "case_no": 77,
+      "pref_case_no": "5例目",
+      "prefecture": "宮崎県",
+      "municipality": "宮崎市",
+      "collection_date": "12/18",
+      "confirm_date": "12/21",
+      "sample_type": "野鳥糞便",
+      "species": "カモ類",
+      "is_rare_species": false,
+      "positive_count": 1,
+      "positive_count_raw": "39検体 （うち1検体で検出）",
+      "rapid_test_result": "未実施・記載なし",
+      "rapid_test_date": "",
+      "ha_subtype": "H5亜型",
+      "pathogenicity": "H5亜型高病原性",
+      "final_result": "H5N1亜型高病原性",
+      "subtype": "H5N1亜型",
+      "zone_designated_date": "12/21",
+      "zone_lifted_date": "1/15予定",
+      "status": "監視区域指定中",
+      "moe_press_url": "",
+      "lat": 31.91817,
+      "lng": 131.426278
     }
   ]
 }
